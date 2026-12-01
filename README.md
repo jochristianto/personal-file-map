@@ -392,6 +392,8 @@ More answers are in the [FAQ](FAQ.md). Still stuck? [Report an issue](../../issu
 
 The result of the last run (or the error) is logged to `last-run.log` in `~/Library/Application Support/Personal File Map/` (macOS) or `%APPDATA%\Personal File Map\` (Windows).
 
+Everything the app does, and every error with its details, is also appended to `personal-file-map.log` in the same folder (it starts a fresh file after 1 MB). If the app seems stuck or shows an error, attach that file to your issue; it holds file paths and error messages, never API keys. macOS can't write to it when the app is blocked at launch ("can't be opened"): that happens before the app runs, see [First launch](#first-launch).
+
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up the project and what a good change looks like, and the [Code of Conduct](CODE_OF_CONDUCT.md). Please report security problems privately, see [SECURITY.md](SECURITY.md).

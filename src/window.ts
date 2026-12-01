@@ -24,7 +24,7 @@ import { LOGS_FOLDER } from "./ailog";
 import type { InstanceLock } from "./lock";
 import { aiTotals, editReading, electricity, meterPhotos, ReadingStore, READINGS_NAME, validateMeters, type Electricity, type MeterSettings } from "./meters";
 import { viewablePhoto } from "./photo";
-import { chooseFolder, isWin, openAppWindow, openFile, openPrivacySettings, revealFile, showAlert, writeLog } from "./platform";
+import { chooseFolder, isWin, openAppWindow, openFile, openPrivacySettings, revealFile, logLine, showAlert, writeLog } from "./platform";
 import { isProvider, keyStatus, mergeKeys, PROVIDERS, type PendingKeys } from "./reader";
 import { scanDirectory } from "./scan";
 import { kindOf } from "./usage";
@@ -74,10 +74,32 @@ export async function runSettingsWindow(opts: WindowOptions): Promise<void> {
   let clients = 0;
   let everConnected = false;
   let busy = false;
+  let busyWith: { what: string; since: number } | null = null;
+  let watchdog: NodeJS.Timeout | null = null;
   let lastOut: string | null = null;
   let closeTimer: NodeJS.Timeout | null = null;
   let finish: () => void = () => {};
   const done = new Promise<void>((resolve) => (finish = resolve));
+
+  // One job at a time. Every job is logged with how long it took; one that runs long is logged every 30 s,
+  // so a copy that seems stuck says in personal-file-map.log what it is stuck on.
+  const begin = (what: string) => {
+    busy = true;
+    busyWith = { what, since: Date.now() };
+    logLine(`BEGIN ${what}`);
+    watchdog = setInterval(() => logLine(`STILL RUNNING ${what} after ${Math.round((Date.now() - busyWith!.since) / 1000)} s`), 30_000);
+  };
+  const end = (what: string, outcome: string) => {
+    if (watchdog) clearInterval(watchdog);
+    logLine(`END ${what} (${((Date.now() - (busyWith?.since ?? Date.now())) / 1000).toFixed(1)} s): ${outcome}`);
+    busy = false;
+    busyWith = null;
+  };
+  const busyError = (wanted: string) => {
+    const msg = `Still busy with “${busyWith?.what}” (${Math.round((Date.now() - (busyWith?.since ?? Date.now())) / 1000)} s so far), one moment.`;
+    logLine(`REFUSED ${wanted}: ${msg}`);
+    return { ok: false, error: msg };
+  };
 
   const scheduleClose = (ms: number) => {
     if (closeTimer) clearTimeout(closeTimer);
@@ -162,14 +184,16 @@ export async function runSettingsWindow(opts: WindowOptions): Promise<void> {
         case "POST /api/meters":
         case "POST /api/meters/read":
         case "POST /api/meters/edit": {
-          if (busy) return json(res, { ok: false, error: "Busy generating the report, one moment." });
-          busy = true;
+          if (busy) return json(res, busyError(route));
+          begin(route);
+          let outcome = "ok";
           try {
             return json(res, await handleMeters(opts, route, await readJson(req)));
           } catch (err) {
+            outcome = `ERROR ${err instanceof Error ? err.stack : String(err)}`;
             return json(res, { ok: false, error: err instanceof Error ? err.message : String(err) });
           } finally {
-            busy = false;
+            end(route, outcome);
           }
         }
 
@@ -205,34 +229,39 @@ export async function runSettingsWindow(opts: WindowOptions): Promise<void> {
         }
 
         case "POST /api/generate": {
-          if (busy) return json(res, { ok: false, error: "Already generating, one moment." });
-          busy = true;
+          if (busy) return json(res, busyError(route));
+          begin(route);
+          let outcome = "ok";
           try {
             const result = await handleGenerate(opts, await readJson(req));
             lastOut = result.out;
+            outcome = `ok → ${result.out}`;
             await writeLog(`OK ${new Date().toISOString()}\n${result.out}\n`);
             if (!opts.noOpen) openFile(result.out);
             return json(res, { ok: true, ...result, configFile: path.join(opts.appDir, LOCAL_CONFIG_NAME) });
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
+            outcome = `ERROR ${err instanceof Error ? err.stack : message}`;
             await writeLog(`ERROR ${new Date().toISOString()}\n${err instanceof Error ? err.stack : message}\n`);
             return json(res, { ok: false, error: message });
           } finally {
-            busy = false;
+            end(route, outcome);
           }
         }
 
         case "POST /api/save": {
           // "Save" in the window: config.local.json only, without generating the report
-          if (busy) return json(res, { ok: false, error: "Busy generating the report, one moment." });
-          busy = true;
+          if (busy) return json(res, busyError(route));
+          begin(route);
+          let outcome = "ok";
           try {
             const { existed } = await saveFromWindow(opts, await readJson(req));
             return json(res, { ok: true, created: !existed, configFile: path.join(opts.appDir, LOCAL_CONFIG_NAME) });
           } catch (err) {
+            outcome = `ERROR ${err instanceof Error ? err.stack : String(err)}`;
             return json(res, { ok: false, error: err instanceof Error ? err.message : String(err) });
           } finally {
-            busy = false;
+            end(route, outcome);
           }
         }
 
@@ -265,6 +294,7 @@ export async function runSettingsWindow(opts: WindowOptions): Promise<void> {
       }
       send(res, 404, "Not found");
     } catch (err) {
+      logLine(`HTTP 500 ${req.method} ${req.url?.replace(base, "")}\n${err instanceof Error ? err.stack : String(err)}`);
       send(res, 500, err instanceof Error ? err.message : String(err));
     }
   });
@@ -276,6 +306,7 @@ export async function runSettingsWindow(opts: WindowOptions): Promise<void> {
   port = (server.address() as AddressInfo).port;
   const address = `http://127.0.0.1:${port}${base}/`;
   console.log(`Settings window: ${address}`);
+  logLine(`Window served on port ${port}`);
   opts.lock?.setAddress(port, token);
 
   if (!opts.noWindow) {
@@ -289,6 +320,7 @@ export async function runSettingsWindow(opts: WindowOptions): Promise<void> {
   }
 
   await done;
+  logLine("Window closed; quitting.");
   server.closeAllConnections();
   server.close();
 }

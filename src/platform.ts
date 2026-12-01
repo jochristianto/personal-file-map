@@ -1,5 +1,5 @@
 import { execFile, spawn } from "child_process";
-import { existsSync } from "fs";
+import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "fs";
 import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -22,6 +22,7 @@ const powershell = (script: string, env: Record<string, string>) =>
 
 export async function showAlert(title: string, message: string, kind: "info" | "error" = "info"): Promise<void> {
   console[kind === "error" ? "error" : "log"](`\n${title}\n${message}\n`);
+  if (kind === "error") logLine(`ALERT ${title}: ${message}`);
   if (isMac) {
     await run("osascript", [
       "-e", "on run argv",
@@ -149,6 +150,32 @@ export function revealFile(file: string): void {
   if (isMac) spawn("open", ["-R", file], { detached: true, stdio: "ignore" }).unref();
   else if (isWin) spawn("explorer.exe", [`/select,${file}`], { detached: true, stdio: "ignore" }).unref();
   else openFile(path.dirname(file));
+}
+
+export const LOG_NAME = "personal-file-map.log";
+const LOG_MAX_BYTES = 1_000_000;
+
+/**
+ * Appends one timestamped line to personal-file-map.log in the app's settings folder: every action, every
+ * error with its stack, and anything that runs suspiciously long. Synchronous, so a line written just
+ * before a crash still lands. When the file passes 1 MB it is moved to .old (one generation is kept).
+ * Never throws; never contains API keys (callers only pass names, paths and error messages).
+ */
+export function logLine(text: string): void {
+  try {
+    const dir = configDir();
+    const file = path.join(dir, LOG_NAME);
+    mkdirSync(dir, { recursive: true });
+    try {
+      if (statSync(file).size > LOG_MAX_BYTES) renameSync(file, `${file}.old`);
+    } catch {
+      /* no log yet */
+    }
+    const stamp = new Date().toISOString();
+    appendFileSync(file, text.split("\n").map((l, i) => (i === 0 ? `${stamp} ${l}` : `    ${l}`)).join("\n") + "\n");
+  } catch {
+    /* logging must never break the app */
+  }
 }
 
 /** Result of the last run (or the error), in last-run.log in the app's settings folder. */

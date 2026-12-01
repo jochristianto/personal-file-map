@@ -15,7 +15,7 @@ import { detectYear, selfName } from "./locate";
 import { LOGS_FOLDER } from "./ailog";
 import { DEFAULT_METERS, electricity } from "./meters";
 import { renderPdf } from "./pdf";
-import { isMac } from "./platform";
+import { isMac, logLine } from "./platform";
 import { normalizeDirectory, OUTPUT_NAME, scanDirectory } from "./scan";
 
 export interface GenerateResult {
@@ -45,9 +45,11 @@ export async function generate(appDir: string, today: Date, created: boolean): P
   const dir = resolveFolder(appDir, folderSetting);
   await checkFolder(dir, folderSetting);
   console.log(`Folder: ${dir}`);
+  logLine(`generate: folder ${dir}`);
 
   const year = detectYear(dir, today);
   const self = selfName();
+  logLine("generate: tidying and scanning the folder");
   const housekeeping = await normalizeDirectory(dir, year, self);
   housekeeping.forEach((a) => console.log(`  ${a.file}: ${a.reason}`));
 
@@ -74,14 +76,19 @@ export async function generate(appDir: string, today: Date, created: boolean): P
   // Electricity meters: read new meter photos (if a reader is set up), then work out the usage
   const meters = local?.meters ?? defaults.meters ?? DEFAULT_METERS;
   if (meters.bills.length > 0) {
+    logLine("generate: reading meter photos");
     report.electricity = await electricity(dir, year, scan.files, meters, {
       read: true,
       logDir: path.join(appDir, LOGS_FOLDER),
-      onProgress: (done, total) => console.log(`  Meter photos read: ${done}/${total}`),
+      onProgress: (done, total) => {
+        console.log(`  Meter photos read: ${done}/${total}`);
+        logLine(`generate: meter photos ${done}/${total}`);
+      },
     });
     const r = report.electricity.read;
     if (r) console.log(`  Meter photos: ${r.read} read, ${r.failed.length} failed${r.stopped ? ` (stopped: ${r.stopped})` : ""}; logs in ${LOGS_FOLDER}/`);
   }
+  logLine("generate: rendering the PDF");
   const pdf = await renderPdf(report);
 
   const out = path.join(dir, OUTPUT_NAME);
